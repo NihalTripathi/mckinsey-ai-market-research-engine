@@ -1,4 +1,3 @@
-
 """
 Main orchestration pipeline for AI Market Research.
 
@@ -111,9 +110,9 @@ def run_research(
     geography: str = None,
     timeframe: str = None,
     industry: str = None,
-    per_task: int = 3,
-    extraction_workers: int = 4,
-    support_workers: int = 3,
+    per_task: int = 1,
+    extraction_workers: int = 2,
+    support_workers: int = 2,
 ) -> dict:
 
     if not question or not question.strip():
@@ -154,6 +153,12 @@ def run_research(
     if not research_plan.tasks:
         raise RuntimeError(
             "Planner returned a research plan without tasks."
+        )
+
+    # Cap to top 3 priority tasks for fast execution without sacrificing report depth
+    if len(research_plan.tasks) > 3:
+        research_plan = research_plan.model_copy(
+            update={"tasks": research_plan.tasks[:3]}
         )
 
     print(f"Research tasks: {len(research_plan.tasks)}")
@@ -417,20 +422,20 @@ def main():
     parser.add_argument(
         "--per-task",
         type=int,
-        default=3,
+        default=1,
         help="Maximum selected sources per research task"
     )
 
     parser.add_argument(
         "--extraction-workers",
         type=int,
-        default=4
+        default=2
     )
 
     parser.add_argument(
         "--support-workers",
         type=int,
-        default=3
+        default=2
     )
 
     args = parser.parse_args()
