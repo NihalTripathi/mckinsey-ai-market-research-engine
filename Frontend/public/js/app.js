@@ -266,3 +266,63 @@ document.addEventListener('DOMContentLoaded', () => {
     setActiveNav(navSampleReport);
     openModal(
       'Sample Strategic Report Preview',
+      `
+        <p>Connected live to the <strong>LangGraph Multi-Agent Research Pipeline</strong>:</p>
+        <ul style="margin: 12px 0 12px 20px; line-height: 1.8;">
+          <li><strong>Market Sizing & TAM:</strong> Bottom-up and top-down revenue opportunity modeling.</li>
+          <li><strong>Competitive Landscape:</strong> Direct and indirect competitor positioning matrix.</li>
+          <li><strong>SWOT + Porter's Five Forces:</strong> Structural industry profitability evaluation.</li>
+          <li><strong>Executive Strategy Synthesis:</strong> Condensed boardroom recommendations & PDF Brief.</li>
+        </ul>
+      `
+    );
+  });
+
+  navMethodology.addEventListener('click', (e) => {
+    e.preventDefault();
+    setActiveNav(navMethodology);
+    openModal(
+      'Consulting Research Methodology',
+      `
+        <p>The <strong>McKinsey Strategy Engine</strong> follows a multi-agent problem-solving architecture:</p>
+        <ol style="margin: 12px 0 12px 20px; line-height: 1.8;">
+          <li><strong>Planner Agent:</strong> Breaks down research questions into structured sub-tasks.</li>
+          <li><strong>Search & Extraction Agents:</strong> Gathers live web evidence via Tavily & Gemini.</li>
+          <li><strong>Validation & Synthesis Agents:</strong> Verifies claims and generates an executive PDF brief.</li>
+        </ol>
+      `
+    );
+  });
+
+  function setActiveNav(selectedItem) {
+    [navResearch, navSampleReport, navMethodology].forEach(item => item.classList.remove('active'));
+    selectedItem.classList.add('active');
+  }
+
+  function openModal(title, content) {
+    modalTitle.textContent = title;
+    modalBody.innerHTML = content;
+    infoModal.classList.remove('hidden');
+  }
+
+  modalClose.addEventListener('click', () => {
+    infoModal.classList.add('hidden');
+    setActiveNav(navResearch);
+  });
+
+  infoModal.addEventListener('click', (e) => {
+    if (e.target === infoModal) {
+      infoModal.classList.add('hidden');
+      setActiveNav(navResearch);
+    }
+  });
+});
+
+const styleSheet = document.createElement('style');
+styleSheet.textContent = `
+  @keyframes spin {
+    0% { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
+  }
+`;
+document.head.appendChild(styleSheet);
