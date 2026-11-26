@@ -1,10 +1,11 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from typing import Optional
 from pathlib import Path
 import json
+import uuid
 
 from orchestrator import run_research, model_to_dict
 
@@ -19,13 +20,16 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Har background job ka live status aur result yahan store hoga
+JOBS: dict[str, dict] = {}
+
 
 class ResearchJobRequest(BaseModel):
     question: str
     geography: Optional[str] = None
     timeframe: Optional[str] = None
     industry: Optional[str] = None
-    per_task: int = 3
+    per_task: int = 2  # Render free-tier (512MB RAM) ke liye 2 safe aur fast hai
 
 
 class FeedbackRequest(BaseModel):
@@ -34,14 +38,7 @@ class FeedbackRequest(BaseModel):
     comments: Optional[str] = ""
 
 
-@app.get("/")
-def health_check():
-    return {"status": "online", "message": "AI Market Research API is running"}
-
-
-# 1. Naya Research Job Run Karne Ka Endpoint
-@app.post("/api/research-jobs")
-def create_and_run_job(req: ResearchJobRequest):
+def _execute_research_job(tracking_id: str, req: ResearchJobRequest):
     try:
         result = run_research(
             question=req.question,
@@ -50,7 +47,7 @@ def create_and_run_job(req: ResearchJobRequest):
             industry=req.industry,
             per_task=req.per_task,
         )
-        return {
+        JOBS[tracking_id] = {
             "job_id": result["job_id"],
             "status": "completed",
             "plan": model_to_dict(result["plan"]),
@@ -58,7 +55,34 @@ def create_and_run_job(req: ResearchJobRequest):
             "pdf_path": str(result["pdf_path"]) if result["pdf_path"] else None,
         }
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+        JOBS[tracking_id] = {
+            "job_id": tracking_id,
+            "status": "failed",
+            "detail": str(exc),
+        }
+
+
+@app.get("/")
+def health_check():
+    return {"status": "online", "message": "AI Market Research API is running"}
+
+
+# 1. Naya Research Job Background Mein Start Karne Ka Endpoint (1 second mein response dega)
+@app.post("/api/research-jobs")
+def create_and_run_job(req: ResearchJobRequest, background_tasks: BackgroundTasks):
+    tracking_id = f"req_{uuid.uuid4().hex[:10]}"
+    JOBS[tracking_id] = {"job_id": tracking_id, "status": "running"}
+    background_tasks.add_task(_execute_research_job, tracking_id, req)
+    return {"job_id": tracking_id, "status": "running"}
+
+
+# 1B. Har 3 Second Mein Job ka Live Status aur Final Report Check Karne Ka Endpoint
+@app.get("/api/research-jobs/{tracking_id}")
+def get_job_status(tracking_id: str):
+    job = JOBS.get(tracking_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job ID nahi mila ya server restart hua")
+    return job
 
 
 # 2. Saare Purane aur Naye Jobs ki List Dekhne Ka Endpoint
