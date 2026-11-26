@@ -4,6 +4,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from typing import Optional
 from pathlib import Path
+import gc
 import json
 import uuid
 
@@ -11,7 +12,6 @@ from orchestrator import run_research, model_to_dict
 
 app = FastAPI(title="McKinsey AI Market Research & Strategy Engine")
 
-# Website (Frontend) ko Python backend se connect karne ke liye CORS allow kar rahe hain
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -20,8 +20,22 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Har background job ka live status aur result yahan store hoga
-JOBS: dict[str, dict] = {}
+STATUS_DIR = Path("storage") / "tracking"
+STATUS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _save_tracking_state(tracking_id: str, payload: dict):
+    path = STATUS_DIR / f"{tracking_id}.json"
+    with path.open("w", encoding="utf-8") as f:
+        json.dump(payload, f)
+
+
+def _load_tracking_state(tracking_id: str) -> Optional[dict]:
+    path = STATUS_DIR / f"{tracking_id}.json"
+    if not path.exists():
+        return None
+    with path.open("r", encoding="utf-8") as f:
+        return json.load(f)
 
 
 class ResearchJobRequest(BaseModel):
@@ -29,7 +43,7 @@ class ResearchJobRequest(BaseModel):
     geography: Optional[str] = None
     timeframe: Optional[str] = None
     industry: Optional[str] = None
-    per_task: int = 2  # Render free-tier (512MB RAM) ke liye 2 safe aur fast hai
+    per_task: int = 1  # Keeps peak RAM under Render's 512 MB limit
 
 
 class FeedbackRequest(BaseModel):
@@ -45,21 +59,29 @@ def _execute_research_job(tracking_id: str, req: ResearchJobRequest):
             geography=req.geography,
             timeframe=req.timeframe,
             industry=req.industry,
-            per_task=req.per_task,
+            per_task=1,  # Force 1 source per task so 512 MB RAM never overflows
         )
-        JOBS[tracking_id] = {
-            "job_id": result["job_id"],
-            "status": "completed",
-            "plan": model_to_dict(result["plan"]),
-            "report": model_to_dict(result["report"]),
-            "pdf_path": str(result["pdf_path"]) if result["pdf_path"] else None,
-        }
+        _save_tracking_state(
+            tracking_id,
+            {
+                "job_id": result["job_id"],
+                "status": "completed",
+                "plan": model_to_dict(result["plan"]),
+                "report": model_to_dict(result["report"]),
+                "pdf_path": str(result["pdf_path"]) if result["pdf_path"] else None,
+            },
+        )
     except Exception as exc:
-        JOBS[tracking_id] = {
-            "job_id": tracking_id,
-            "status": "failed",
-            "detail": str(exc),
-        }
+        _save_tracking_state(
+            tracking_id,
+            {
+                "job_id": tracking_id,
+                "status": "failed",
+                "detail": str(exc),
+            },
+        )
+    finally:
+        gc.collect()  # Free memory immediately after run
 
 
 @app.get("/")
@@ -67,25 +89,25 @@ def health_check():
     return {"status": "online", "message": "AI Market Research API is running"}
 
 
-# 1. Naya Research Job Background Mein Start Karne Ka Endpoint (1 second mein response dega)
 @app.post("/api/research-jobs")
 def create_and_run_job(req: ResearchJobRequest, background_tasks: BackgroundTasks):
     tracking_id = f"req_{uuid.uuid4().hex[:10]}"
-    JOBS[tracking_id] = {"job_id": tracking_id, "status": "running"}
+    _save_tracking_state(tracking_id, {"job_id": tracking_id, "status": "running"})
     background_tasks.add_task(_execute_research_job, tracking_id, req)
     return {"job_id": tracking_id, "status": "running"}
 
 
-# 1B. Har 3 Second Mein Job ka Live Status aur Final Report Check Karne Ka Endpoint
 @app.get("/api/research-jobs/{tracking_id}")
 def get_job_status(tracking_id: str):
-    job = JOBS.get(tracking_id)
+    job = _load_tracking_state(tracking_id)
     if not job:
-        raise HTTPException(status_code=404, detail="Job ID nahi mila ya server restart hua")
+        raise HTTPException(
+            status_code=404,
+            detail="Render free server restarted (512MB RAM limit). Please click Generate again.",
+        )
     return job
 
 
-# 2. Saare Purane aur Naye Jobs ki List Dekhne Ka Endpoint
 @app.get("/api/research-jobs")
 def list_jobs():
     jobs_dir = Path("storage") / "jobs"
@@ -99,7 +121,6 @@ def list_jobs():
     return {"jobs": jobs}
 
 
-# 3. Kisi Specific Job ki Report, Plan aur Evidence Dekhne Ka Endpoint
 @app.get("/api/reports/{job_id}")
 def get_job_report(job_id: str):
     job_dir = Path("storage") / "jobs" / job_id
@@ -122,7 +143,6 @@ def get_job_report(job_id: str):
     }
 
 
-# 4. Generated PDF Download Karne Ka Endpoint
 @app.get("/api/reports/{job_id}/pdf")
 def download_pdf(job_id: str):
     pdf_file = Path("storage") / "reports" / f"{job_id}.pdf"
@@ -131,7 +151,6 @@ def download_pdf(job_id: str):
     return FileResponse(path=pdf_file, filename=f"{job_id}_strategy_brief.pdf", media_type="application/pdf")
 
 
-# 5. Consultant Review / Feedback Save Karne Ka Endpoint
 @app.post("/api/feedback")
 def submit_feedback(req: FeedbackRequest):
     job_dir = Path("storage") / "jobs" / req.job_id
