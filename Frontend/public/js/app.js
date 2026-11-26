@@ -1,6 +1,6 @@
 /**
- * McKinsey | Strategy Engine — AI Market Research
- * Client-Side Application Logic Connected to FastAPI Backend
+- McKinsey | Strategy Engine — AI Market Research
+- Client-Side Application Logic Connected to FastAPI Backend (With Background Polling)
  */
 
 const API_BASE_URL = 'https://mckinsey-ai-market-research-engine-9ez9.onrender.com';
@@ -97,7 +97,14 @@ document.addEventListener('DOMContentLoaded', () => {
     return isValid;
   }
 
-  // Form Submission Handler -> Connects directly to Python FastAPI (/api/research-jobs)
+  function setButtonLoading(text) {
+    btnSubmit.innerHTML = `
+      <span style="display:inline-block; width:14px; height:14px; border:2px solid rgba(255,255,255,0.3); border-top-color:#fff; border-radius:50%; animation:spin 0.6s linear infinite; margin-right:6px;"></span>
+      <span>${escapeHtml(text)}</span>
+    `;
+  }
+
+  // Form Submission Handler -> Starts Background Job & Polls Every 3 Seconds
   researchForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!validateForm()) return;
@@ -111,40 +118,63 @@ document.addEventListener('DOMContentLoaded', () => {
       ? `${inputQuestion.value.trim()} (Focus competitors: ${competitorsText})`
       : inputQuestion.value.trim();
 
-    // Payload matching FastAPI ResearchJobRequest schema
+    // per_task: 2 rakha hai taaki fast chale aur Render RAM limit cross na kare
     const payload = {
       question: fullQuestion,
       geography: finalGeo,
       timeframe: selectTimeframe.value,
       industry: inputTargetMarket.value.trim(),
-      per_task: 3
+      per_task: 2
     };
 
     const originalBtnHtml = btnSubmit.innerHTML;
     btnSubmit.disabled = true;
-    btnSubmit.innerHTML = `
-      <span style="display:inline-block; width:14px; height:14px; border:2px solid rgba(255,255,255,0.3); border-top-color:#fff; border-radius:50%; animation:spin 0.6s linear infinite; margin-right:6px;"></span>
-      <span>Running AI Agents (Takes ~30-60s)...</span>
-    `;
+    setButtonLoading('Starting AI Agents (Waking server if asleep)...');
 
     try {
-      const response = await fetch(`${API_BASE_URL}/api/research-jobs`, {
+      // Step 1: Background job start karo (turant job_id milega)
+      const startResponse = await fetch(`${API_BASE_URL}/api/research-jobs`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
 
-      const result = await response.json();
-
-      if (response.ok && result.status === 'completed') {
-        console.log('[FastAPI] Research Completed:', result);
-        renderLiveReport(result, payload, competitorsText);
-      } else {
-        alert(result.detail || 'Error running AI research pipeline.');
+      const startData = await startResponse.json();
+      if (!startResponse.ok || !startData.job_id) {
+        throw new Error(startData.detail || 'Job start karne mein error aaya.');
       }
+
+      const trackingId = startData.job_id;
+      let elapsedSeconds = 0;
+
+      // Step 2: Har 3 second mein backend se status check karo (Max 8 minutes)
+      while (elapsedSeconds < 480) {
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+        elapsedSeconds += 3;
+        setButtonLoading(`Running AI Agents... (${elapsedSeconds}s elapsed)`);
+
+        const statusResponse = await fetch(`${API_BASE_URL}/api/research-jobs/${encodeURIComponent(trackingId)}`);
+        const jobResult = await statusResponse.json();
+
+        if (!statusResponse.ok) {
+          throw new Error(jobResult.detail || 'Server restart hua ya job nahi mila. Dubara try karein.');
+        }
+
+        if (jobResult.status === 'completed') {
+          console.log('[FastAPI] Research Completed:', jobResult);
+          renderLiveReport(jobResult, payload, competitorsText);
+          return;
+        }
+
+        if (jobResult.status === 'failed') {
+          throw new Error(jobResult.detail || 'AI Research pipeline mein error aaya.');
+        }
+      }
+
+      throw new Error('Request timeout (8 min). Please try with a shorter question.');
     } catch (error) {
-      console.error('[Network Error]:', error);
-      alert('AI Research Server se connect nahi ho paaya. Agar server sleep mode mein tha toh 40 second baad dubara Submit dabayein.');
+      console.error('[Research Error]:', error);
+      alert(error.message || 'AI Research Server se connect nahi ho paaya. 30 second baad dubara try karein.');
     } finally {
       btnSubmit.disabled = false;
       btnSubmit.innerHTML = originalBtnHtml;
@@ -236,63 +266,3 @@ document.addEventListener('DOMContentLoaded', () => {
     setActiveNav(navSampleReport);
     openModal(
       'Sample Strategic Report Preview',
-      `
-        <p>Connected live to the <strong>LangGraph Multi-Agent Research Pipeline</strong>:</p>
-        <ul style="margin: 12px 0 12px 20px; line-height: 1.8;">
-          <li><strong>Market Sizing & TAM:</strong> Bottom-up and top-down revenue opportunity modeling.</li>
-          <li><strong>Competitive Landscape:</strong> Direct and indirect competitor positioning matrix.</li>
-          <li><strong>SWOT + Porter's Five Forces:</strong> Structural industry profitability evaluation.</li>
-          <li><strong>Executive Strategy Synthesis:</strong> Condensed boardroom recommendations & PDF Brief.</li>
-        </ul>
-      `
-    );
-  });
-
-  navMethodology.addEventListener('click', (e) => {
-    e.preventDefault();
-    setActiveNav(navMethodology);
-    openModal(
-      'Consulting Research Methodology',
-      `
-        <p>The <strong>McKinsey Strategy Engine</strong> follows a multi-agent problem-solving architecture:</p>
-        <ol style="margin: 12px 0 12px 20px; line-height: 1.8;">
-          <li><strong>Planner Agent:</strong> Breaks down research questions into structured sub-tasks.</li>
-          <li><strong>Search & Extraction Agents:</strong> Gathers live web evidence via Tavily & Gemini.</li>
-          <li><strong>Validation & Synthesis Agents:</strong> Verifies claims and generates an executive PDF brief.</li>
-        </ol>
-      `
-    );
-  });
-
-  function setActiveNav(selectedItem) {
-    [navResearch, navSampleReport, navMethodology].forEach(item => item.classList.remove('active'));
-    selectedItem.classList.add('active');
-  }
-
-  function openModal(title, content) {
-    modalTitle.textContent = title;
-    modalBody.innerHTML = content;
-    infoModal.classList.remove('hidden');
-  }
-
-  modalClose.addEventListener('click', () => {
-    infoModal.classList.add('hidden');
-    setActiveNav(navResearch);
-  });
-
-  infoModal.addEventListener('click', (e) => {
-    if (e.target === infoModal) {
-      infoModal.classList.add('hidden');
-      setActiveNav(navResearch);
-    }
-  });
-});
-
-const styleSheet = document.createElement('style');
-styleSheet.textContent = `
-  @keyframes spin {
-    0% { transform: rotate(0deg); }
-    100% { transform: rotate(360deg); }
-  }
-`;
-document.head.appendChild(styleSheet);
